@@ -36,6 +36,8 @@ export interface FillData {
   template_group?: '분기' | '반기' | '연차';
   // 저압 수전 현장: 한전ON에 최대수요전력·역률이 나오지 않아 전원품질 최대전력(E)·역률(I)을 임의값으로 채움
   auto_power?: boolean;
+  // 충전기 시리얼넘버(관리구역에 등록) — 별지14 '모델명(일련번호)' 칸(H13·H14)에 "모델 (1번 SN, 2번 SN…)"으로 기입
+  chargers?: Array<{ name: string; serial: string }>;
 }
 
 // 별지1 수배전반별 측정값 셀(병합셀 앵커). 개소마다 병합 행높이가 달라
@@ -217,6 +219,47 @@ function fillByeolji14(xml: string, shared: string[], d: FillData): string {
   const hasPanelRemark14 = (d.measure_sets || []).some((s) => s.remarks && String(s.remarks).trim());
   const overall14 = (d.remarks && d.remarks.trim()) ? d.remarks : (hasPanelRemark14 ? '' : '특이사항없음');
   xml = setCell(xml, 'C38', overall14, false);
+  if (d.chargers?.length) xml = fillB14Serials(xml, shared, d.chargers);
+  return xml;
+}
+
+// 별지14 모델명(일련번호): H13·H14 의 기존 모델 글자는 살리고 뒤에 "(1번 SN, 2번 SN…)"를 붙인다.
+//  · 모델이 두 줄이고 시리얼 종류(앞 글자: Q / DP / EV …)도 두 가지면 줄마다 한 종류씩
+//    (번호가 빠른 종류 = 윗줄. 예: 1번 200kW Q…, 2~N번 350kW DP…)
+//  · 그 밖에는 번호 순으로 반씩 나눠 두 줄에 적는다
+//  · 줄 수에 맞춰 13·14행 높이를 늘린다(셀은 줄바꿈 서식)
+export function fillB14Serials(xml: string, shared: string[], chargers: Array<{ name: string; serial: string }>): string {
+  const list = chargers.filter((c) => c.serial).map((c, i) => {
+    const n = parseInt(String(c.name).replace(/[^0-9]/g, ''), 10);
+    return { no: Number.isFinite(n) ? n : i + 1, label: c.name || `${i + 1}번`, serial: c.serial };
+  }).sort((a, b) => a.no - b.no);
+  if (!list.length) return xml;
+  const stripSerials = (t: string) => t.replace(/\s*\([^)]*\d{6,}[^)]*\)\s*/g, ' ').trim();
+  const m1 = stripSerials(cellText(xml, shared, 'H13'));
+  const m2 = stripSerials(cellText(xml, shared, 'H14'));
+  const fmt = (xs: typeof list) => xs.map((c) => `${c.label} ${c.serial}`).join(', ');
+  const kind = (sn: string) => (sn.match(/^[A-Za-z]+/) || [sn.slice(0, 2)])[0].toUpperCase();
+  const groups: Array<typeof list> = [];
+  const byKind = new Map<string, typeof list>();
+  for (const c of list) { const k = kind(c.serial); if (!byKind.has(k)) { byKind.set(k, []); groups.push(byKind.get(k)!); } byKind.get(k)!.push(c); }
+  let a: typeof list, b: typeof list;
+  if (m1 && m2 && groups.length === 2) { [a, b] = groups; }
+  else { const h = Math.ceil(list.length / 2); a = list.slice(0, h); b = list.slice(h); }
+  const line = (model: string, xs: typeof list) => (xs.length ? `${model ? model + ' ' : ''}(${fmt(xs)})` : model);
+  const t13 = line(m1, a);
+  const t14 = line(m2, b);
+  xml = setCell(xml, 'H13', t13, false);
+  xml = setCell(xml, 'H14', t14, false);
+  // 행 높이: H~L 병합 폭 ≈ 영문 45자/줄, 한 줄 16.4pt
+  const lines = (t: string) => Math.max(1, Math.ceil(t.length / 42));
+  for (const [r, t] of [[13, t13], [14, t14]] as const) {
+    const ht = (lines(t) * 15 + 2).toFixed(1);
+    if (lines(t) < 2) continue;
+    xml = xml.replace(new RegExp(`<row r="${r}"([^>]*?)(/?)>`), (_m, attrs: string, sl: string) => {
+      const a2 = attrs.replace(/\s(ht|customHeight)="[^"]*"/g, '');
+      return `<row r="${r}"${a2} ht="${ht}" customHeight="1"${sl}>`;
+    });
+  }
   return xml;
 }
 
