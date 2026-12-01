@@ -220,7 +220,7 @@ export async function POST(req: NextRequest) {
     // ── 연차 고압: 현장에 저장해 둔 한전ON 최대전력·역률(고객번호별)을 전원품질 시트에 선반영 ──
     let powerRecord: any;
     const powerEntries = (station.custom_values as any)?.power?.entries;
-    const pf = Array.isArray(powerEntries) ? entriesForMonth(powerEntries, Number(String(date).slice(5, 7)) || 0) : null;   // 이전 달 청구서 값은 제외
+    const pf = Array.isArray(powerEntries) ? entriesForMonth(powerEntries, Number(String(date).slice(5, 7)) || 0) : null;   // 점검 월, 없으면 직전 달 청구서 값
     if (inspection_type === '연차' && isHighV && pf && pf.usable) {
       try {
         const values = matchPowerToBlocks(await readPowerBlocks(buffer), pf.entries);

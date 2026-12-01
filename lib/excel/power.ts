@@ -100,11 +100,14 @@ export function matchPowerToBlocks(labels: string[], entries: PowerEntry[]): (Po
   return out;
 }
 
-// 점검 월보다 이전 달 청구서 값(예: 11월 점검인데 10월분)은 아직 넣지 않음 → 그 고객번호는 빈칸 처리(짝 맞춤 순서는 유지)
+// 점검 월 청구서 값을 쓰고, 아직 안 나왔으면 바로 전 달 청구서 값(예: 11월 점검에 10월분)까지 허용
+// (2026-12 사용자: "10월꺼 반영해도 돼 없으면"). 그보다 오래된 값은 빈칸 처리(짝 맞춤 순서는 유지)
 export function entriesForMonth(entries: PowerEntry[], month: number): { entries: PowerEntry[]; usable: number } {
   let usable = 0;
+  const prev = month === 1 ? 12 : month - 1;
   const out = entries.map((e) => {
-    const ok = e.month == null || Number(e.month) >= month;
+    const em = Number(e.month);
+    const ok = e.month == null || !month || em >= month || em === prev;
     if (ok && (e.max_kw != null || e.pf != null)) usable++;
     return ok ? e : { ...e, max_kw: null, pf: null };
   });
