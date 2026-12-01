@@ -1,5 +1,6 @@
 import { parseKepcoList } from '@/lib/utils/kepco';
 import { normalizeSchedule } from '@/lib/utils/schedule';
+import { normalizeChargers } from '@/lib/utils/chargers';
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 import { createServerClient } from '@supabase/ssr';
@@ -77,6 +78,7 @@ export async function POST(req: NextRequest) {
         default_type: String(body.default_type || '월차').trim(),
         kepco_nos: parseKepcoList(body.kepco_nos),   // 한전 고객번호(여러 개)
         schedule: normalizeSchedule(body.schedule),   // 월별 점검 종류
+        chargers: normalizeChargers(body.chargers),   // 충전기 시리얼넘버
         created_by: user.id,
         notes: '',
       },

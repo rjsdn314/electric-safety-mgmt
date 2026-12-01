@@ -11,6 +11,8 @@ import Link from 'next/link';
 import { kepcoOf, KEPCO_ON_URL } from '@/lib/utils/kepco';
 import { DEFAULT_SCHEDULE, scheduleOf, scheduleSummary, type Schedule } from '@/lib/utils/schedule';
 import { ScheduleEditor } from '@/components/ui/ScheduleEditor';
+import { ChargerEditor } from '@/components/ui/ChargerEditor';
+import { chargersOf, type Charger } from '@/lib/utils/chargers';
 import TemplateManager from '@/components/admin/TemplateManager';
 import { Search, FileText } from 'lucide-react';
 import { useRouter } from 'next/navigation';
@@ -67,7 +69,7 @@ export default function StationUploadPage() {
   const [listLoading, setListLoading] = useState(false);
   const [adding, setAdding] = useState(false);
   const [addErr, setAddErr] = useState('');
-  const emptyForm = { name: '', sectorLabel: '', voltage: '', capacity: '', panelCount: '1', defaultType: '월차', inspectorName: '', kepcoNos: '', schedule: { ...DEFAULT_SCHEDULE } as Schedule };
+  const emptyForm = { name: '', sectorLabel: '', voltage: '', capacity: '', panelCount: '1', defaultType: '월차', inspectorName: '', kepcoNos: '', schedule: { ...DEFAULT_SCHEDULE } as Schedule, chargers: [] as Charger[] };
   const [form, setForm] = useState({ ...emptyForm });
   const [stationQuery, setStationQuery] = useState('');
 
@@ -139,6 +141,7 @@ export default function StationUploadPage() {
           capacity: form.capacity,
           panel_count: form.panelCount,
           schedule: form.schedule,   // 월별 점검 종류(현장마다 다름)
+          chargers: form.chargers,   // 충전기 시리얼넘버
         }),
       });
       const data = await res.json();
@@ -170,6 +173,7 @@ export default function StationUploadPage() {
       notes: st.custom_values?.notes || '',
       kepco_nos: kepcoOf(st).join(', '),
       schedule: scheduleOf(st),
+      chargers: chargersOf(st),
     });
   };
   const cancelEdit = () => { setEditing(null); setEditForm(null); setEditErr(''); };
@@ -308,6 +312,10 @@ export default function StationUploadPage() {
           <div style={{ gridColumn: '1 / -1' }}>
             <label style={{ display: 'block', fontSize: 12, fontWeight: 600, marginBottom: 6 }}>한전 고객번호 <span style={{ fontWeight: 400, color: 'var(--text-tertiary)' }}>(여러 개면 쉼표로 구분, 연차점검 때 한전ON에서 최대전력·역률 조회용)</span></label>
             <input style={inputStyle} placeholder="예: 17-1983-8244, 17-1983-8253" value={form.kepcoNos} onChange={e => setForm({ ...form, kepcoNos: e.target.value })} />
+          </div>
+          <div style={{ gridColumn: '1 / -1' }}>
+            <label style={{ display: 'block', fontSize: 12, fontWeight: 600, marginBottom: 6 }}>충전기 시리얼넘버 <span style={{ fontWeight: 400, color: 'var(--text-tertiary)' }}>(충전기마다 한 줄, 나중에 수정에서 넣어도 됩니다)</span></label>
+            <ChargerEditor value={form.chargers} onChange={(c) => setForm({ ...form, chargers: c })} />
           </div>
         </div>
         {addErr && (<div className="status err" style={{ marginTop: 12, fontSize: 13 }}><XCircle size={15} /> {addErr}</div>)}
@@ -545,6 +553,9 @@ export default function StationUploadPage() {
                       <div style={{ fontSize: 12, marginTop: 2, color: kepcoOf(st).length ? 'var(--text-secondary)' : 'var(--text-tertiary)' }}>
                         한전 고객번호 {kepcoOf(st).length ? <a href={KEPCO_ON_URL} target="_blank" rel="noopener noreferrer" title="한전ON 열기" style={{ color: 'var(--text-secondary)', fontVariantNumeric: 'tabular-nums' }}>{kepcoOf(st).join(', ')}</a> : '없음'}
                       </div>
+                      <div title={chargersOf(st).map(c => `${c.name ? c.name + ': ' : ''}${c.serial}`).join(String.fromCharCode(10))} style={{ fontSize: 12, marginTop: 2, color: chargersOf(st).length ? 'var(--text-secondary)' : 'var(--text-tertiary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        충전기 시리얼 {chargersOf(st).length ? `${chargersOf(st).length}대 (${chargersOf(st).map(c => c.serial).join(', ')})` : '없음'}
+                      </div>
                     </div>
                     <Link href={`/annual-builder?station=${st.id}`} title={formIds.has(st.id) ? '도면으로 점검 양식 다시 만들기' : '도면으로 점검 양식 만들기'} style={{ display: 'inline-flex', alignItems: 'center', gap: 4, padding: '6px 10px', borderRadius: 7, background: formIds.has(st.id) ? 'var(--bg-card)' : 'var(--accent)', color: formIds.has(st.id) ? 'var(--text-primary)' : '#fff', border: formIds.has(st.id) ? '1px solid var(--border-hover)' : '1px solid var(--accent)', fontSize: 12, fontWeight: 600, flexShrink: 0, textDecoration: 'none' }}><DraftingCompass size={13} /> {formIds.has(st.id) ? '양식' : '양식 만들기'}</Link>
                     <button onClick={() => (editing?.id === st.id ? cancelEdit() : startEdit(st))} title="수정" style={{ display: 'inline-flex', alignItems: 'center', gap: 4, padding: '6px 10px', borderRadius: 7, background: 'var(--bg-card)', color: 'var(--text-primary)', border: '1px solid var(--border-hover)', cursor: 'pointer', fontSize: 12, fontWeight: 600, flexShrink: 0 }}><Pencil size={13} /> 수정</button>
@@ -590,6 +601,10 @@ export default function StationUploadPage() {
                         <div style={{ gridColumn: '1 / -1' }}>
                           <label style={{ display: 'block', fontSize: 12, fontWeight: 600, marginBottom: 6 }}>월별 점검 종류</label>
                           <ScheduleEditor value={editForm.schedule} onChange={(s) => setEditForm({ ...editForm, schedule: s })} />
+                        </div>
+                        <div style={{ gridColumn: '1 / -1' }}>
+                          <label style={{ display: 'block', fontSize: 12, fontWeight: 600, marginBottom: 6 }}>충전기 시리얼넘버</label>
+                          <ChargerEditor value={editForm.chargers} onChange={(c) => setEditForm({ ...editForm, chargers: c })} />
                         </div>
                       </div>
                       {editErr && (<div className="status err" style={{ marginTop: 10, fontSize: 12 }}><XCircle size={14} /> {editErr}</div>)}
