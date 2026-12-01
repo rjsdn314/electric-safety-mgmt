@@ -45,7 +45,7 @@ export async function POST(req: NextRequest) {
     const { data: dl, error: dlErr } = await sb.storage.from('inspections').download(storagePath);
     if (dlErr || !dl) throw new Error(`점검표 다운로드 실패: ${dlErr?.message || ''}`);
 
-    const { buffer, touched } = await applyB7Note(await dl.arrayBuffer(), text);
+    const { buffer, touched } = await applyB7Note(await dl.arrayBuffer(), text, insp.measure_values?.b7_note);
     const { error: upErr } = await sb.storage.from('inspections').upload(storagePath, buffer, {
       contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', upsert: true,
     });

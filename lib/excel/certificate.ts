@@ -77,7 +77,7 @@ export async function applyCertificate(buf: ArrayBuffer | Buffer, kind: CertKind
 // 열화상을 측정하지 못한 개소: 별지7 종합의견 아래 칸과 별지14 종합의견(C38)에 사유를 적는다
 //  · 온도가 비어 있는 '온도측정' 행의 판정 칸(AF)은 '-' (양식 기본 판정이 남지 않게)
 //  · 별지7 한 시트에 여러 페이지(종합의견 여러 개)가 있으면 모두 적용
-export async function applyB7Note(buf: ArrayBuffer | Buffer, note: string): Promise<{ buffer: Buffer; touched: string[] }> {
+export async function applyB7Note(buf: ArrayBuffer | Buffer, note: string, prevNote?: string): Promise<{ buffer: Buffer; touched: string[] }> {
   const zip = await JSZip.loadAsync(buf);
   const wbx = await zip.file('xl/workbook.xml')!.async('string');
   const rels = await zip.file('xl/_rels/workbook.xml.rels')!.async('string');
@@ -103,7 +103,9 @@ export async function applyB7Note(buf: ArrayBuffer | Buffer, note: string): Prom
       }
       for (const [r, s] of a) if (s.includes('종합의견')) xml = setCell(xml, `A${r + 1}`, note, false);
     } else {
-      const cur = cellText(xml, 'C38', shared);
+      // 이전에 적은 사유는 빼고 새 사유로 교체
+      let cur = cellText(xml, 'C38', shared);
+      if (prevNote) cur = cur.split(' / ').filter((x) => x.trim() !== prevNote.trim()).join(' / ');
       const keep = cur && !/특이사항\s*없음/.test(cur) && !cur.includes(note) ? `${cur} / ` : '';
       xml = setCell(xml, 'C38', keep + note, false);
     }
