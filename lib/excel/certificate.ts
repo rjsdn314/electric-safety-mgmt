@@ -73,3 +73,41 @@ export async function applyCertificate(buf: ArrayBuffer | Buffer, kind: CertKind
   }
   return { buffer: await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' }), touched };
 }
+
+// 열화상을 측정하지 못한 개소: 별지7 종합의견 아래 칸과 별지14 종합의견(C38)에 사유를 적는다
+//  · 온도가 비어 있는 '온도측정' 행의 판정 칸(AF)은 '-' (양식 기본 판정이 남지 않게)
+//  · 별지7 한 시트에 여러 페이지(종합의견 여러 개)가 있으면 모두 적용
+export async function applyB7Note(buf: ArrayBuffer | Buffer, note: string): Promise<{ buffer: Buffer; touched: string[] }> {
+  const zip = await JSZip.loadAsync(buf);
+  const wbx = await zip.file('xl/workbook.xml')!.async('string');
+  const rels = await zip.file('xl/_rels/workbook.xml.rels')!.async('string');
+  const ssRaw = (await zip.file('xl/sharedStrings.xml')?.async('string')) || '';
+  const shared = ssRaw ? parseShared(ssRaw) : [];
+  const touched: string[] = [];
+  for (const m of wbx.matchAll(/<sheet\b[^>]*\/>/g)) {
+    const name = (m[0].match(/name="([^"]+)"/) || [])[1] || '';
+    if (!name.includes('별지7') && !name.includes('별지14')) continue;
+    const rid = (m[0].match(/r:id="([^"]+)"/) || [])[1];
+    if (!rid) continue;
+    const tm = rels.match(new RegExp(`Id="${rid}"[^>]*Target="([^"]+)"`)) || rels.match(new RegExp(`Target="([^"]+)"[^>]*Id="${rid}"`));
+    if (!tm) continue;
+    const path = 'xl/' + tm[1].replace(/^\//, '').replace(/^xl\//, '');
+    const f = zip.file(path); if (!f) continue;
+    let xml = await f.async('string');
+    const before = xml;
+    if (name.includes('별지7')) {
+      const a = columnA(xml, shared);
+      for (const [r, s] of a) {
+        if (s.replace(/\s+/g, '') !== '온도측정') continue;
+        if (!cellText(xml, `H${r}`, shared) && !cellText(xml, `P${r}`, shared) && !cellText(xml, `X${r}`, shared)) xml = setCell(xml, `AF${r}`, '-', false);
+      }
+      for (const [r, s] of a) if (s.includes('종합의견')) xml = setCell(xml, `A${r + 1}`, note, false);
+    } else {
+      const cur = cellText(xml, 'C38', shared);
+      const keep = cur && !/특이사항\s*없음/.test(cur) && !cur.includes(note) ? `${cur} / ` : '';
+      xml = setCell(xml, 'C38', keep + note, false);
+    }
+    if (xml !== before) { zip.file(path, xml); touched.push(name); }
+  }
+  return { buffer: await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' }), touched };
+}
