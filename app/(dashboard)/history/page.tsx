@@ -238,17 +238,31 @@ export default function HistoryPage() {
         } catch (e) {}
   };
 
+  // 기억해 둔 현장 저장 폴더 지우기 (폴더를 옮기거나 지워서 더 이상 쓸 수 없을 때)
+  const forgetStationFolder = async (item: any) => {
+        try {
+                const db = await openFolderDB();
+                const tx = db.transaction('folders', 'readwrite');
+                const store = tx.objectStore('folders');
+                store.delete(folderKeyByName(item));
+                if (item?.station_id) store.delete('folder_' + item.station_id);
+        } catch (e) {}
+  };
+
   const saveOneToPc = async (item: any) => {
         if (!('showDirectoryPicker' in window)) { alert('이 기능은 데스크톱 Chrome/Edge에서만 작동합니다.'); return; }
         if (!item.file_path) { alert('저장된 파일을 찾을 수 없습니다.'); return; }
+        let fromStore = false;
         try {
                 setSavingId(item.id);
                 let handle = await getStationFolder(item);
+                fromStore = !!handle;
                 if (handle) {
                           const perm = await handle.queryPermission({ mode: 'readwrite' });
                           if (perm !== 'granted' && perm !== 'prompt') handle = null;
                 }
                 if (!handle) {
+                          fromStore = false;
                           // @ts-ignore
                   handle = await window.showDirectoryPicker({ mode: 'readwrite' });
                           await saveStationFolder(item, handle);
@@ -256,7 +270,11 @@ export default function HistoryPage() {
                 let perm = await handle.queryPermission({ mode: 'readwrite' });
                 if (perm !== 'granted') {
                           perm = await handle.requestPermission({ mode: 'readwrite' });
-                          if (perm !== 'granted') { alert('폴더 쓰기 권한이 필요합니다.'); return; }
+                          if (perm !== 'granted') {
+                                    if (fromStore) await forgetStationFolder(item);
+                                    alert('폴더 쓰기 권한이 필요합니다.\n\n[PC 저장]을 다시 누르면 저장할 현장 폴더를 새로 고를 수 있습니다.');
+                                    return;
+                          }
                 }
                 const res = await fetch(item.file_path);
                 if (!res.ok) throw new Error('파일 다운로드 실패');
@@ -276,7 +294,14 @@ export default function HistoryPage() {
                 setItems(prev => prev.map(it => it.id === item.id ? { ...it, measure_values: newMv } : it));
                 alert(`PC에 저장했습니다.\n\n${subFolderName} / ${fileName}`);
         } catch (e: any) {
-                if (e.name !== 'AbortError') alert('PC 저장 실패: ' + e.message);
+                if (e.name === 'AbortError') return;
+                // 기억해 둔 폴더가 옮겨졌거나 지워졌으면(또는 권한이 막혔으면) 기억을 지우고 다음에 다시 고르게 한다
+                if (fromStore && ['NotFoundError', 'NotAllowedError', 'InvalidStateError', 'SecurityError', 'TypeMismatchError', 'NoModificationAllowedError'].includes(e.name)) {
+                          await forgetStationFolder(item);
+                          alert(`이전에 고른 저장 폴더를 쓸 수 없습니다(폴더를 옮기거나 지웠을 수 있습니다).\n\n[PC 저장]을 한 번 더 누르면 저장할 현장 폴더를 새로 고를 수 있습니다.\n(${e.name}: ${e.message})`);
+                          return;
+                }
+                alert(`PC 저장 실패: ${e.message}${e.name ? ` (${e.name})` : ''}`);
         } finally { setSavingId(null); }
   };
 
