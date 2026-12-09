@@ -267,8 +267,16 @@ export default function HistoryPage() {
                 let handle = await tm(getStationFolder(item), 10000);
                 fromStore = !!handle;
                 if (handle) {
-                          const perm = await tm(handle.queryPermission({ mode: 'readwrite' }) as Promise<string>, 10000);
-                          if (perm !== 'granted' && perm !== 'prompt') handle = null;
+                          // 기억해 둔 폴더가 지금은 열 수 없는 상태면(폴더 이동·OneDrive 등) Chrome이 권한 확인에서 답 없이 멈춘다.
+                          // 3초 안에 답이 없으면 그 기억을 버리고, 같은 클릭 안에서 바로 폴더를 새로 고르게 한다(클릭 유효시간 5초 안).
+                          let perm: string | null = null;
+                          try { perm = await tm(handle.queryPermission({ mode: 'readwrite' }) as Promise<string>, 3000); }
+                          catch (qe: any) {
+                                    if (qe?.name !== 'TimeoutError') throw qe;
+                                    trace('stored-folder-stuck');
+                                    void forgetStationFolder(item);   // 기다리지 않음(클릭 유효시간 아끼기)
+                          }
+                          if (perm !== 'granted' && perm !== 'prompt') { handle = null; fromStore = false; }
                 }
                 if (!handle) {
                           fromStore = false;
@@ -324,6 +332,8 @@ export default function HistoryPage() {
                                     : stage === 'permission'
                                               ? `폴더 권한 허용 창에 응답이 없습니다(${e.message}).\n주소창 오른쪽의 폴더 아이콘이나 숨은 창에서 [파일 수정 허용]을 눌러야 합니다.`
                                               : `저장 중 응답이 없습니다(${e.message}, 단계: ${stage}).`)
+                          : stage === 'pick-folder' && e?.name === 'SecurityError'
+                          ? '이전에 고른 저장 폴더를 쓸 수 없어 기억을 지웠습니다.\n[PC 저장]을 한 번 더 누르면 폴더 선택 창이 열립니다. 이 현장 폴더(직무고시 안)를 다시 골라 주세요.'
                           : stage === 'pick-folder' && e?.name === 'AbortError'
                           ? '폴더를 고르지 못했습니다.\n바탕화면·문서·다운로드 같은 맨 위 폴더는 Chrome이 막습니다. 직무고시 안의 현장 폴더(또는 그 안에 새로 만든 폴더)를 골라 주세요.'
                           : broken
