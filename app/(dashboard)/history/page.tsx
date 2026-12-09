@@ -254,26 +254,34 @@ export default function HistoryPage() {
         if (!item.file_path) { alert('저장된 파일을 찾을 수 없습니다.'); return; }
         let fromStore = false;
         let stage = 'start';   // 어느 단계에서 실패했는지(오류 기록용)
+        // 단계별 제한 시간: 브라우저 안에서 멈추면(권한 창이 숨겨짐·파일 잠김 등) 무한 로딩 대신 오류로 넘긴다
+        const tm = <T,>(p: Promise<T>, ms: number): Promise<T> => new Promise((res, rej) => {
+                const t = setTimeout(() => { const er: any = new Error(`${Math.round(ms / 1000)}초 동안 응답이 없습니다`); er.name = 'TimeoutError'; rej(er); }, ms);
+                p.then((v) => { clearTimeout(t); res(v); }, (e) => { clearTimeout(t); rej(e); });
+        });
+        const trace = (st: string) => { void fetch('/api/client-log', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind: 'pc-save-step', name: st, detail: { inspection_id: item.id, station: item.station?.name } }) }).catch(() => {}); };
         try {
                 setSavingId(item.id);
+                trace('click');
                 stage = 'stored-folder';
-                let handle = await getStationFolder(item);
+                let handle = await tm(getStationFolder(item), 10000);
                 fromStore = !!handle;
                 if (handle) {
-                          const perm = await handle.queryPermission({ mode: 'readwrite' });
+                          const perm = await tm(handle.queryPermission({ mode: 'readwrite' }) as Promise<string>, 10000);
                           if (perm !== 'granted' && perm !== 'prompt') handle = null;
                 }
                 if (!handle) {
                           fromStore = false;
                           stage = 'pick-folder';
                           // @ts-ignore
-                  handle = await window.showDirectoryPicker({ mode: 'readwrite' });
-                          await saveStationFolder(item, handle);
+                  handle = await tm(window.showDirectoryPicker({ mode: 'readwrite' }), 180000);
+                          await tm(saveStationFolder(item, handle), 10000);
                 }
                 stage = 'permission';
-                let perm = await handle.queryPermission({ mode: 'readwrite' });
+                let perm = await tm(handle.queryPermission({ mode: 'readwrite' }) as Promise<string>, 10000);
                 if (perm !== 'granted') {
-                          perm = await handle.requestPermission({ mode: 'readwrite' });
+                          trace('ask-permission');
+                          perm = await tm(handle.requestPermission({ mode: 'readwrite' }) as Promise<string>, 60000);
                           if (perm !== 'granted') {
                                     if (fromStore) await forgetStationFolder(item);
                                     alert('폴더 쓰기 권한이 필요합니다.\n\n[PC 저장]을 다시 누르면 저장할 현장 폴더를 새로 고를 수 있습니다.');
@@ -281,22 +289,24 @@ export default function HistoryPage() {
                           }
                 }
                 stage = 'download';
-                const res = await fetch(item.file_path);
+                const res = await tm(fetch(item.file_path), 30000);
                 if (!res.ok) throw new Error('파일 다운로드 실패');
-                const arrayBuffer = await (await res.blob()).arrayBuffer();
+                const arrayBuffer = await tm(res.arrayBuffer(), 30000);
                 const dateNum = item.inspection_date.replace(/-/g, '');
                 const stName = item.station?.name || item.station?.base_name || 'unknown';
                 const subFolderName = `${dateNum}_${stName}_${item.inspection_type}`;
                 stage = 'write';
-                const sub = await handle.getDirectoryHandle(subFolderName, { create: true });
+                const sub = await tm(handle.getDirectoryHandle(subFolderName, { create: true }), 15000) as any;
                 const fileName = item.file_name || `${stName}_${item.inspection_type}점검_${dateNum}.xlsx`;
-                const fileHandle = await sub.getFileHandle(fileName, { create: true });
-                const writable = await fileHandle.createWritable();
-                await writable.write(arrayBuffer);
-                await writable.close();
-                const sb = createClient();
+                const fileHandle = await tm(sub.getFileHandle(fileName, { create: true }), 15000) as any;
+                const writable = await tm(fileHandle.createWritable(), 15000) as any;
+                await tm(writable.write(arrayBuffer), 30000);
+                stage = 'close';   // 같은 파일이 엑셀로 열려 있으면 여기서 막힐 수 있다
+                await tm(writable.close(), 30000);
+                trace('written');
+                // 저장 표시는 서버 API로(브라우저 로그인 세션이 멈춰도 저장 자체는 끝나도록, 기다리지 않음)
                 const newMv = { ...(item.measure_values || {}), saved_to_pc: true };
-                await sb.from('inspections').update({ measure_values: newMv }).eq('id', item.id);
+                void fetch('/api/inspection/mark-saved', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ inspection_id: item.id }) }).catch(() => {});
                 setItems(prev => prev.map(it => it.id === item.id ? { ...it, measure_values: newMv } : it));
                 alert(`PC에 저장했습니다.\n\n${subFolderName} / ${fileName}`);
         } catch (e: any) {
@@ -308,7 +318,13 @@ export default function HistoryPage() {
                 const broken = fromStore && ['NotFoundError', 'NotAllowedError', 'InvalidStateError', 'SecurityError', 'TypeMismatchError', 'NoModificationAllowedError'].includes(e?.name);
                 if (broken) await forgetStationFolder(item);   // 기억해 둔 폴더가 옮겨졌거나 지워짐 → 다음엔 새로 고르게
                 // 폴더 선택 창을 닫았거나, Chrome이 막는 폴더(바탕화면·문서·다운로드 맨 위 등)를 골라도 AbortError가 난다
-                const why = stage === 'pick-folder' && e?.name === 'AbortError'
+                const why = e?.name === 'TimeoutError'
+                          ? (stage === 'close' || stage === 'write'
+                                    ? `PC 폴더에 파일을 쓰다가 멈췄습니다(${e.message}).\n같은 엑셀 파일이 열려 있거나 OneDrive 동기화 중일 수 있습니다. 엑셀을 닫고 다시 해 보세요.`
+                                    : stage === 'permission'
+                                              ? `폴더 권한 허용 창에 응답이 없습니다(${e.message}).\n주소창 오른쪽의 폴더 아이콘이나 숨은 창에서 [파일 수정 허용]을 눌러야 합니다.`
+                                              : `저장 중 응답이 없습니다(${e.message}, 단계: ${stage}).`)
+                          : stage === 'pick-folder' && e?.name === 'AbortError'
                           ? '폴더를 고르지 못했습니다.\n바탕화면·문서·다운로드 같은 맨 위 폴더는 Chrome이 막습니다. 직무고시 안의 현장 폴더(또는 그 안에 새로 만든 폴더)를 골라 주세요.'
                           : broken
                                     ? '이전에 고른 저장 폴더를 쓸 수 없습니다(폴더를 옮기거나 지웠을 수 있습니다).\n다음에 [PC 저장]을 누르면 현장 폴더를 새로 고를 수 있습니다.'
@@ -323,9 +339,8 @@ export default function HistoryPage() {
                                     a.href = url; a.download = item.file_name || 'inspection.xlsx';
                                     document.body.appendChild(a); a.click(); a.remove();
                                     setTimeout(() => URL.revokeObjectURL(url), 10000);
-                                    const sb = createClient();
                                     const newMv = { ...(item.measure_values || {}), saved_to_pc: true, saved_by_download: true };
-                                    await sb.from('inspections').update({ measure_values: newMv }).eq('id', item.id);
+                                    void fetch('/api/inspection/mark-saved', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ inspection_id: item.id, by_download: true }) }).catch(() => {});
                                     setItems(prev => prev.map(it => it.id === item.id ? { ...it, measure_values: newMv } : it));
                           } catch (d: any) { alert('내려받기에도 실패했습니다: ' + d.message); }
                 }
