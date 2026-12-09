@@ -253,8 +253,10 @@ export default function HistoryPage() {
         if (!('showDirectoryPicker' in window)) { alert('이 기능은 데스크톱 Chrome/Edge에서만 작동합니다.'); return; }
         if (!item.file_path) { alert('저장된 파일을 찾을 수 없습니다.'); return; }
         let fromStore = false;
+        let stage = 'start';   // 어느 단계에서 실패했는지(오류 기록용)
         try {
                 setSavingId(item.id);
+                stage = 'stored-folder';
                 let handle = await getStationFolder(item);
                 fromStore = !!handle;
                 if (handle) {
@@ -263,10 +265,12 @@ export default function HistoryPage() {
                 }
                 if (!handle) {
                           fromStore = false;
+                          stage = 'pick-folder';
                           // @ts-ignore
                   handle = await window.showDirectoryPicker({ mode: 'readwrite' });
                           await saveStationFolder(item, handle);
                 }
+                stage = 'permission';
                 let perm = await handle.queryPermission({ mode: 'readwrite' });
                 if (perm !== 'granted') {
                           perm = await handle.requestPermission({ mode: 'readwrite' });
@@ -276,12 +280,14 @@ export default function HistoryPage() {
                                     return;
                           }
                 }
+                stage = 'download';
                 const res = await fetch(item.file_path);
                 if (!res.ok) throw new Error('파일 다운로드 실패');
                 const arrayBuffer = await (await res.blob()).arrayBuffer();
                 const dateNum = item.inspection_date.replace(/-/g, '');
                 const stName = item.station?.name || item.station?.base_name || 'unknown';
                 const subFolderName = `${dateNum}_${stName}_${item.inspection_type}`;
+                stage = 'write';
                 const sub = await handle.getDirectoryHandle(subFolderName, { create: true });
                 const fileName = item.file_name || `${stName}_${item.inspection_type}점검_${dateNum}.xlsx`;
                 const fileHandle = await sub.getFileHandle(fileName, { create: true });
@@ -294,14 +300,35 @@ export default function HistoryPage() {
                 setItems(prev => prev.map(it => it.id === item.id ? { ...it, measure_values: newMv } : it));
                 alert(`PC에 저장했습니다.\n\n${subFolderName} / ${fileName}`);
         } catch (e: any) {
-                if (e.name === 'AbortError') return;
-                // 기억해 둔 폴더가 옮겨졌거나 지워졌으면(또는 권한이 막혔으면) 기억을 지우고 다음에 다시 고르게 한다
-                if (fromStore && ['NotFoundError', 'NotAllowedError', 'InvalidStateError', 'SecurityError', 'TypeMismatchError', 'NoModificationAllowedError'].includes(e.name)) {
-                          await forgetStationFolder(item);
-                          alert(`이전에 고른 저장 폴더를 쓸 수 없습니다(폴더를 옮기거나 지웠을 수 있습니다).\n\n[PC 저장]을 한 번 더 누르면 저장할 현장 폴더를 새로 고를 수 있습니다.\n(${e.name}: ${e.message})`);
-                          return;
+                // 원인 파악용 기록 (실패해도 무시)
+                void fetch('/api/client-log', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
+                          kind: 'pc-save', name: e?.name, message: e?.message,
+                          detail: { stage, fromStore, inspection_id: item.id, station: item.station?.name, type: item.inspection_type },
+                }) }).catch(() => {});
+                const broken = fromStore && ['NotFoundError', 'NotAllowedError', 'InvalidStateError', 'SecurityError', 'TypeMismatchError', 'NoModificationAllowedError'].includes(e?.name);
+                if (broken) await forgetStationFolder(item);   // 기억해 둔 폴더가 옮겨졌거나 지워짐 → 다음엔 새로 고르게
+                // 폴더 선택 창을 닫았거나, Chrome이 막는 폴더(바탕화면·문서·다운로드 맨 위 등)를 골라도 AbortError가 난다
+                const why = stage === 'pick-folder' && e?.name === 'AbortError'
+                          ? '폴더를 고르지 못했습니다.\n바탕화면·문서·다운로드 같은 맨 위 폴더는 Chrome이 막습니다. 직무고시 안의 현장 폴더(또는 그 안에 새로 만든 폴더)를 골라 주세요.'
+                          : broken
+                                    ? '이전에 고른 저장 폴더를 쓸 수 없습니다(폴더를 옮기거나 지웠을 수 있습니다).\n다음에 [PC 저장]을 누르면 현장 폴더를 새로 고를 수 있습니다.'
+                                    : `PC 폴더에 저장하지 못했습니다. (${e?.name || '오류'}: ${e?.message || ''})`;
+                // 폴더 저장이 안 돼도 파일은 바로 받을 수 있게
+                if (confirm(`${why}\n\n대신 엑셀 파일을 내려받을까요? (브라우저의 다운로드 폴더로 저장)`)) {
+                          try {
+                                    const r = await fetch(item.file_path);
+                                    if (!r.ok) throw new Error('파일 다운로드 실패');
+                                    const url = URL.createObjectURL(await r.blob());
+                                    const a = document.createElement('a');
+                                    a.href = url; a.download = item.file_name || 'inspection.xlsx';
+                                    document.body.appendChild(a); a.click(); a.remove();
+                                    setTimeout(() => URL.revokeObjectURL(url), 10000);
+                                    const sb = createClient();
+                                    const newMv = { ...(item.measure_values || {}), saved_to_pc: true, saved_by_download: true };
+                                    await sb.from('inspections').update({ measure_values: newMv }).eq('id', item.id);
+                                    setItems(prev => prev.map(it => it.id === item.id ? { ...it, measure_values: newMv } : it));
+                          } catch (d: any) { alert('내려받기에도 실패했습니다: ' + d.message); }
                 }
-                alert(`PC 저장 실패: ${e.message}${e.name ? ` (${e.name})` : ''}`);
         } finally { setSavingId(null); }
   };
 
